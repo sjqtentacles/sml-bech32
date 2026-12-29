@@ -1,5 +1,7 @@
 structure Bech32 :> BECH32 =
 struct
+  exception Invalid of string
+
   val charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
   val gen0 : Word32.word = 0wx3b6a57b2
@@ -74,8 +76,20 @@ struct
   fun hasLower (s : string) : bool =
     CharVector.exists Char.isLower s
 
+  (* BIP-173: 1 or more chars in 33..126; lowercase, as encoders must emit *)
+  fun validHrp (hrp : string) : bool =
+    String.size hrp >= 1
+    andalso CharVector.all (fn c => Char.ord c >= 33 andalso Char.ord c <= 126) hrp
+    andalso not (hasUpper hrp)
+
   fun encodeWith (const : Word32.word) (hrp : string) (dataStr : string) : string =
     let
+      val () = if validHrp hrp then () else raise Invalid "bad human-readable part"
+      val () = if CharVector.all (fn c => Char.ord c < 32) dataStr then ()
+               else raise Invalid "data word above 31"
+      (* separator + 6 checksum chars *)
+      val () = if String.size hrp + 7 + String.size dataStr <= 90 then ()
+               else raise Invalid "longer than 90 characters"
       val dataBytes = List.map (fn c => Word8.fromInt (Char.ord c)) (String.explode dataStr)
       val checksum = createChecksum hrp dataBytes const
       val combined = dataBytes @ checksum
@@ -112,7 +126,7 @@ struct
             case decodedOpt of
               NONE => NONE
             | SOME decoded =>
-                if verifyChecksum hrp decoded const then
+                if validHrp hrp andalso verifyChecksum hrp decoded const then
                   let
                     val dataWords = List.take (decoded, length decoded - 6)
                     val dataResult = String.implode (List.map (fn w => Char.chr (Word8.toInt w)) dataWords)
@@ -198,13 +212,13 @@ struct
             in
               SOME addr
             end
+            handle Bech32.Invalid _ => NONE
     end
 
   fun decode addr =
     let
-      val lower = String.map Char.toLower addr
       fun tryDecodeWith dec minVer maxVer =
-        case dec lower of
+        case dec addr of
           NONE => NONE
         | SOME {hrp, data} =>
             if String.size data < 1 then NONE
