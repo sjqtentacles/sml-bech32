@@ -128,6 +128,69 @@ struct
       val () = Harness.check "invalid char rejected"
                              (not (isSome (Bech32.decode "bc1qinvalidchar!")))
 
+      (* BIP-173 / BIP-350 invalid vectors: mixed case in an address *)
+      val () = Harness.check "BIP-350 mixed-case address rejected"
+                 (not (isSome (SegwitAddr.decode
+                   "tb1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq47Zagq")))
+      val () = Harness.check "BIP-173 mixed-case address rejected"
+                 (not (isSome (SegwitAddr.decode
+                   "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sL5k7")))
+      val () = Harness.check "all-lowercase form of it accepted"
+                 (isSome (SegwitAddr.decode
+                   "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7"))
+      val () = Harness.check "all-uppercase address accepted"
+                 (case SegwitAddr.decode "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4" of
+                      SOME {hrp, version, ...} => hrp = "bc" andalso version = 0
+                    | NONE => false)
+
+      (* BIP-173 / BIP-350 invalid vectors: HRP character out of range *)
+      val () = List.app
+                 (fn s => Harness.check ("bech32 HRP out of range rejected: " ^ String.toString s)
+                            (not (isSome (Bech32.decode s))))
+                 [" 1nwldj5", "\1271axkwrx", "\1281eym55h"]
+      val () = List.app
+                 (fn s => Harness.check ("bech32m HRP out of range rejected: " ^ String.toString s)
+                            (not (isSome (Bech32.decodeM s))))
+                 [" 1xj0phk", "\1271g6xzxy", "\1281vctc34"]
+      val () = Harness.check "valid vector A12UEL5L accepted"
+                 (isSome (Bech32.decode "A12UEL5L"))
+      val () = Harness.check "valid vector A1LQFN3A accepted (bech32m)"
+                 (isSome (Bech32.decodeM "A1LQFN3A"))
+
+      (* ---- Encoder input checks ---- *)
+      val () = Harness.section "Encoder rejects what decode would reject"
+
+      fun zeros n = CharVector.tabulate (n, fn _ => Char.chr 0)
+      fun raisesInvalid name hrp data =
+        List.app
+          (fn (variant, enc) =>
+             Harness.check (variant ^ ": " ^ name)
+               ((ignore (enc hrp data); false)
+                handle Bech32.Invalid _ => true | _ => false))
+          [("encode", Bech32.encode), ("encodeM", Bech32.encodeM)]
+      val () = raisesInvalid "data char 32" "bc" (String.str (Char.chr 32))
+      val () = raisesInvalid "data char 255" "bc" (String.str (Char.chr 255))
+      val () = raisesInvalid "empty hrp" "" (zeros 3)
+      val () = raisesInvalid "uppercase hrp" "BC" (zeros 3)
+      val () = raisesInvalid "hrp with a space" "a b" (zeros 3)
+      val () = raisesInvalid "hrp with char 127" "\127" (zeros 3)
+      val () = raisesInvalid "91 characters" "bc" (zeros 82)
+      val () = Harness.check "90 characters round-trip"
+                 (case Bech32.decode (Bech32.encode "bc" (zeros 81)) of
+                      SOME {data, ...} => data = zeros 81
+                    | NONE => false)
+      val () = Harness.check "data char 31 and hrp chars 33 and 126 round-trip"
+                 (case Bech32.decode (Bech32.encode "!~" (String.str (Char.chr 31))) of
+                      SOME {hrp, data} => hrp = "!~" andalso data = String.str (Char.chr 31)
+                    | NONE => false)
+      fun segwitNone name hrp ver len =
+        Harness.check name
+          (not (isSome (SegwitAddr.encode hrp ver (zeros len))) handle _ => false)
+      val () = segwitNone "SegwitAddr.encode: uppercase hrp is NONE" "BC" 0 20
+      val () = segwitNone "SegwitAddr.encode: empty hrp is NONE" "" 0 20
+      val () = segwitNone "SegwitAddr.encode: over 90 characters is NONE"
+                 (CharVector.tabulate (30, fn _ => #"a")) 1 40
+
       (* ---- SegwitAddr encode/decode roundtrip ---- *)
       val () = Harness.section "SegwitAddr roundtrip"
 
@@ -191,9 +254,7 @@ struct
                    (Check.choose (0, String.size hrpAlphabet - 1)))))
 
       (* data: a string of 5-bit words (chars valued 0..31), length 0..40 -
-         Bech32.encode indexes its 32-symbol charset directly by each data
-         char's ordinal, so values outside 0..31 would crash rather than
-         fail gracefully. *)
+         Bech32.encode raises Invalid for values outside 0..31. *)
       val genData : string Check.gen =
         Check.map (String.implode o List.map Char.chr)
           (Check.resize 40 (Check.listOf (Check.choose (0, 31))))
